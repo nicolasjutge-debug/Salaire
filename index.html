@@ -2169,7 +2169,7 @@ function SalairesTab({ personnes, updatePersonnes, config, updateConfig, joursPr
       p.nom || "(sans nom)",
       p.id === "nicolas" ? " 👤" : ""
     );
-  })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee - 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "◀"), /* @__PURE__ */ React.createElement("p", { className: "font-display text-lg" }, annee), /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee + 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "▶")), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "text-xs text-stone-400 mb-2 space-y-1" }, /* @__PURE__ */ React.createElement("p", null, "Champs vides = valeur estimée automatiquement (filigrane). Saisis le bulletin réel pour la remplacer."), /* @__PURE__ */ React.createElement("p", null, "🎁 Intéressement (juillet, Nicolas uniquement) et 📈 Augmentation générale (janvier) se saisissent en fin de tableau, après décembre."), /* @__PURE__ */ React.createElement("p", null, "⚠️ En cas d'augmentation de salaire, saisis le % dans « Augmentation générale » en fin de tableau (ligne de janvier).")), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-4 gap-1 text-xs text-stone-500 mb-1 px-1" }, /* @__PURE__ */ React.createElement("span", null, "Mois"), /* @__PURE__ */ React.createElement("span", null, "💶 Net payé"), /* @__PURE__ */ React.createElement("span", null, "🧾 N.fiscal"), /* @__PURE__ */ React.createElement("span", null, "📉 PAS")), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, MOIS_FR.map(function(m, i) {
+  })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee - 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "◀"), /* @__PURE__ */ React.createElement("p", { className: "font-display text-lg" }, annee), /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee + 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "▶")), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "text-xs text-stone-400 mb-2 space-y-1" }, /* @__PURE__ */ React.createElement("p", null, "Champs vides = valeur estimée automatiquement (filigrane). Saisis le bulletin réel pour la remplacer."), /* @__PURE__ */ React.createElement("p", null, "🎁 Intéressement (juillet, Nicolas uniquement), 💰 Salaire de base réel et 📈 Augmentation générale (janvier) se saisissent en fin de tableau, après décembre."), /* @__PURE__ */ React.createElement("p", null, "⚠️ En cas d'augmentation de salaire, saisis le salaire de base réel du bulletin de janvier (ou le %) en fin de tableau.")), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-4 gap-1 text-xs text-stone-500 mb-1 px-1" }, /* @__PURE__ */ React.createElement("span", null, "Mois"), /* @__PURE__ */ React.createElement("span", null, "💶 Net payé"), /* @__PURE__ */ React.createElement("span", null, "🧾 N.fiscal"), /* @__PURE__ */ React.createElement("span", null, "📉 PAS")), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, MOIS_FR.map(function(m, i) {
     const mois = i + 1;
     const key = annee + "-" + String(mois).padStart(2, "0");
     const e = personne.entreesMensuelles[key] || {};
@@ -2206,7 +2206,36 @@ function SalairesTab({ personnes, updatePersonnes, config, updateConfig, joursPr
         className: "font-mono w-full border border-stone-300 rounded px-1 py-1 text-xs"
       }
     )), mois === 1 && personneId === "nicolas" && Number(e.augmentationPct) > 0 && /* @__PURE__ */ React.createElement("p", { className: "text-xs mt-1 mx-1", style: { color: COLORS.accent } }, "📈 Augmentation générale : +", e.augmentationPct, "%"));
-  })), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "mt-2 pt-2 border-t border-stone-200 px-1 space-y-2" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs flex-1" }, "📈 Augmentation générale (janvier) — sur le brut hors prime d'exp."), /* @__PURE__ */ React.createElement(
+  })), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "mt-2 pt-2 border-t border-stone-200 px-1 space-y-2" }, (function() {
+    const h = React.createElement;
+    const cleJan = annee + "-01";
+    const entrees = personne.entreesMensuelles;
+    const eJan = entrees[cleJan] || {};
+    const m0 = estimationNicolas && estimationNicolas.moisDetail[0];
+    const precedents = Object.keys(entrees).filter(function(k) {
+      return k < cleJan && Number(entrees[k] && entrees[k].salaire) > 0;
+    }).sort();
+    const prev = precedents.length ? Number(entrees[precedents[precedents.length - 1]].salaire) : null;
+    let legende = null;
+    if (m0) {
+      if (m0.estimeSalaire) {
+        legende = "Estimé : " + formatEUR(m0.salaireBase) + (m0.augmentationPct ? " (+" + m0.augmentationPct + " % " + (m0.augmentationPrevisionnelle ? "prévisionnel" : "saisi") + ")" : " (sans augmentation)") + " — à remplacer par le montant du bulletin.";
+      } else {
+        const pct = prev ? (m0.salaireBase / prev - 1) * 100 : null;
+        legende = "Réel : " + formatEUR(m0.salaireBase) + (pct != null ? " — soit " + (pct >= 0 ? "+" : "") + pct.toFixed(4) + " % vs " + formatEUR(prev) : "");
+      }
+    }
+    return h("div", { className: "space-y-1" }, h("div", { className: "flex items-center gap-2" }, h("span", { className: "text-xs flex-1" }, "💰 Salaire de base réel (janvier) — bulletin, hors prime d'exp."), h("input", {
+      type: "number",
+      step: "0.01",
+      value: eJan.salaire === void 0 ? "" : eJan.salaire,
+      placeholder: m0 ? m0.salaireBase.toFixed(2) : "—",
+      title: "Salaire de base du bulletin de janvier (hors prime d'expérience). Remplace l'estimation pour janvier et sert de base aux mois suivants.",
+      onChange: (ev) => updateMois(1, "salaire", ev.target.value === "" ? "" : Number(ev.target.value)),
+      className: "font-mono w-full border border-stone-300 rounded px-1 py-1 text-xs text-right",
+      style: { maxWidth: "6.5rem" }
+    }), h("span", { className: "text-xs text-stone-500" }, "€")), legende && h("p", { className: "text-xs", style: { color: COLORS.accent } }, legende));
+  })(), /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs flex-1" }, "📈 Augmentation générale (janvier) — sur le brut hors prime d'exp."), /* @__PURE__ */ React.createElement(
     "input",
     {
       type: "number",
