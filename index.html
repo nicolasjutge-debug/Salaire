@@ -132,9 +132,12 @@ const DEFAULT_STATE = {
     blocageSemaineFin: 18,
     blocageLundiApresPont: true,
     droitsAnnee: {},
-    primeVacancesPct: 50,
+    primeVacancesPct: 49.917268,
+    primeVacancesMontants: { "2026": 1140.35 },
     moisPrimeVacances: 5,
-    primeNoelPct: 100,
+    primeNoelPct: 99.958415,
+    primeNoelMontants: { "2026": 2283.53 },
+    primesMigration2026: true,
     moisPrimeNoel: 11,
     moisInteressement: 7,
     ticketNombreMois: 18,
@@ -182,14 +185,18 @@ const DEFAULT_STATE = {
     abattement10PctMax: 14555,
     baremeAnneeReference: 2025,
     baremeDateMaj: "2026-08-29",
-    rappelBaremeDate: "2027-02-15"
+    rappelBaremeDate: "2027-02-15",
+    augmentationPrevisionnelleActive: true,
+    augmentationPrevisionnellePct: 1.7
   },
   personnes: [
     { id: "nicolas", nom: "Nicolas", dateEntree: "2019-07-01", inclusFoyerFiscal: true, interessementParAnnee: {}, entreesMensuelles: {
+      "2024-12": { salaire: 2208.64 },
+      "2025-01": { salaire: 2261.76, augmentationPct: 2.4051 },
       "2025-07": { salaire: 2261.76, netFiscal: 2109.67, ps: 40.08, netPaye: 1779.56 },
       "2025-08": { salaire: 2261.76, netFiscal: 2101.8, ps: 39.93, netPaye: 1772.29 },
       "2025-11": { salaire: 2261.76, netFiscal: 3976.3, ps: 75.55, netPaye: 3522.18, trManuel: 16 },
-      "2026-01": { salaire: 2284.48, netFiscal: 2123.73, netPaye: 1800.98, trManuel: 13 },
+      "2026-01": { salaire: 2284.48, augmentationPct: 1.0045, netFiscal: 2123.73, netPaye: 1800.98, trManuel: 13 },
       "2026-02": { salaire: 2284.48, netFiscal: 2123.73, ps: 46.72, netPaye: 1776.06 },
       "2026-05": { salaire: 2284.48, netFiscal: 3087.42, ps: 67.92, netPaye: 2677.83 },
       "2026-06": { salaire: 2284.48, netFiscal: 2123.73, ps: 46.72, netPaye: 1805.34, trManuel: 12 }
@@ -684,13 +691,34 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
       return s + v;
     }, 0) / base.length;
   }
+  function niveauSalaire(valeurs) {
+    if (!valeurs.length) return null;
+    const tries = valeurs.slice().sort(function(a, b) {
+      return a - b;
+    });
+    const mid = Math.floor(tries.length / 2);
+    const mediane = tries.length % 2 ? tries[mid] : (tries[mid - 1] + tries[mid]) / 2;
+    let gardes = mediane ? valeurs.filter(function(v) {
+      return Math.abs(v - mediane) / mediane <= 0.15;
+    }) : valeurs;
+    if (!gardes.length) gardes = valeurs;
+    const dernier = gardes[gardes.length - 1];
+    const palier = [];
+    for (let i = gardes.length - 1; i >= 0; i--) {
+      if (dernier && Math.abs(gardes[i] - dernier) / dernier <= 0.005) palier.push(gardes[i]);
+      else break;
+    }
+    return palier.reduce(function(sum, v) {
+      return sum + v;
+    }, 0) / palier.length;
+  }
   let baseCourante = (function() {
     const avant = salairesReelsOrdonnes.filter(function(x) {
       return x.key < annee + "-01";
     }).map(function(x) {
       return x.val;
     });
-    const moy = moyenneRobuste(avant);
+    const moy = niveauSalaire(avant);
     return moy != null ? round2(moy) : dernierConnu;
   })();
   function reelsConnus(champ, ratioSurNetFiscal) {
@@ -705,6 +733,26 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
       return ratioSurNetFiscal ? Number(src[k][champ]) / Number(src[k].netFiscal) * 100 : Number(src[k][champ]);
     });
   }
+  function salaireMoyenBulletins(champ) {
+    const cles = Object.keys(src).filter(function(k) {
+      return src[k] && src[k][champ] != null && src[k].salaire;
+    });
+    const clesAnnee = cles.filter(function(k) {
+      return k.slice(0, 4) === String(annee);
+    });
+    const retenues = clesAnnee.length ? clesAnnee : cles;
+    if (!retenues.length) return null;
+    return retenues.reduce(function(sum, k) {
+      return sum + Number(src[k].salaire);
+    }, 0) / retenues.length;
+  }
+  const salaireMoyenNetPaye = salaireMoyenBulletins("netPaye");
+  const salaireMoyenNetFiscal = salaireMoyenBulletins("netFiscal");
+  function coefBrut(salaire, ref) {
+    if (!ref || !salaire) return 1;
+    const c = salaire / ref;
+    return c > 0.8 && c < 1.2 ? c : 1;
+  }
   const netPayeReelsConnus = reelsConnus("netPaye");
   const netFiscalReelsConnus = reelsConnus("netFiscal");
   const pasRatiosReelsConnus = reelsConnus("ps", true);
@@ -714,10 +762,26 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
   const referenceNetPayeDynamique = moyNetPaye != null ? round2(moyNetPaye) : Number(config.referenceNetPaye || 0);
   const referenceNetFiscalDynamique = moyNetFiscal != null ? round2(moyNetFiscal) : Number(config.referenceNetFiscal || 0);
   const tauxPASDynamique = moyTauxPAS != null ? moyTauxPAS : Number(config.tauxPAS || 0);
+  const anneeDernierSalaireReel = connues.length ? Number(connues[connues.length - 1].slice(0, 4)) : null;
+  function pctPrevisionnel() {
+    return config.augmentationPrevisionnelleActive !== false ? Number(config.augmentationPrevisionnellePct) || 0 : 0;
+  }
+  function pctSaisiJanvier(y) {
+    const e = src[y + "-01"];
+    return e && e.augmentationPct !== void 0 && e.augmentationPct !== "" && e.augmentationPct !== null ? Number(e.augmentationPct) : null;
+  }
+  if (anneeDernierSalaireReel != null && annee > anneeDernierSalaireReel + 1 && baseCourante != null) {
+    for (let y = anneeDernierSalaireReel + 1; y < annee; y++) {
+      const saisi = pctSaisiJanvier(y);
+      baseCourante = round2(baseCourante * (1 + (saisi != null ? saisi : pctPrevisionnel()) / 100));
+    }
+  }
   for (let m = 1; m <= 12; m++) {
     const key = annee + "-" + String(m).padStart(2, "0");
     const reel = src[key];
-    const augmentationPct = reel && reel.augmentationPct !== void 0 && reel.augmentationPct !== "" && reel.augmentationPct !== null ? Number(reel.augmentationPct) : 0;
+    const augmentationSaisie = pctSaisiJanvier(annee);
+    const augmentationPrevisionnelle = m === 1 && augmentationSaisie == null && !(reel && reel.salaire) && anneeDernierSalaireReel != null && annee > anneeDernierSalaireReel ? pctPrevisionnel() : 0;
+    const augmentationPct = augmentationSaisie != null ? augmentationSaisie : augmentationPrevisionnelle;
     if (m === 1 && augmentationPct && baseCourante != null) baseCourante = round2(baseCourante * (1 + augmentationPct / 100));
     const estimeSalaire = !(reel && reel.salaire);
     const estMoisRef = estimeSalaire;
@@ -729,7 +793,7 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
       }).map(function(x) {
         return x.val;
       });
-      const moy = moyenneRobuste(jusquIci);
+      const moy = niveauSalaire(jusquIci);
       baseCourante = moy != null ? round2(moy) : baseCourante;
     }
     const valorisationAppliquee = false;
@@ -780,11 +844,11 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
     const ecartTR = joursTravailles - Number(config.referenceTR || 0);
     const ajustementTR = round2(ecartTR * (Number(config.ticketValeur) || 0) * (Number(config.ticketPartSalarialePct) || 0) / 100);
     const netFiscalReel = reel && reel.netFiscal ? Number(reel.netFiscal) : null;
-    const netFiscalEstime = round2((netFiscalReel != null ? netFiscalReel : referenceNetFiscalDynamique) + interessementNetFiscal);
+    const netFiscalEstime = round2((netFiscalReel != null ? netFiscalReel : referenceNetFiscalDynamique * coefBrut(salaireBase, salaireMoyenNetFiscal)) + interessementNetFiscal);
     const pasRatio = round2(netFiscalEstime * tauxPASDynamique / 100);
     const pasEstime = reel && reel.ps ? Number(reel.ps) : pasRatio;
     const mutuelleConjoint = Number(config.mutuelleConjointMensuel) || 0;
-    const netEstimeRatioBase = round2(referenceNetPayeDynamique - ajustementTR);
+    const netEstimeRatioBase = round2(referenceNetPayeDynamique * coefBrut(salaireBase, salaireMoyenNetPaye) - ajustementTR);
     const netPayeReel = reel && reel.netPaye ? Number(reel.netPaye) : null;
     const netEstime = round2((netPayeReel != null ? netPayeReel : netEstimeRatioBase) + interessementNetPaye);
     const netFiscalDepuisReel = !!(reel && reel.netFiscal);
@@ -826,7 +890,8 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
       interessement: interessementNetPaye,
       interessementNetFiscal,
       interessementNetPaye,
-      augmentationPct: m === 1 ? augmentationPct : 0
+      augmentationPct: m === 1 ? augmentationPct : 0,
+      augmentationPrevisionnelle: m === 1 && augmentationPrevisionnelle > 0
     });
     totalSalaire += salaireBase;
     totalPrime += primeExperience;
@@ -881,13 +946,22 @@ function estimerAnnee(personne, annee, joursPris, config, suiviConges) {
     }
   };
 }
+function montantFixePrime(montants, annee) {
+  if (!montants) return null;
+  const v = montants[String(annee)];
+  return v === undefined || v === null || v === "" || isNaN(Number(v)) ? null : round2(Number(v));
+}
 function appliquerPrimes(estimation, config) {
   const moisVac = Number(config.moisPrimeVacances) || 5;
   const moisNoel = Number(config.moisPrimeNoel) || 11;
   const baseVac = (estimation.moisDetail[moisVac - 1] || {}).salaireBase || 0;
   const baseNoel = (estimation.moisDetail[moisNoel - 1] || {}).salaireBase || 0;
-  const primeVacances = round2(baseVac * (Number(config.primeVacancesPct) || 0) / 100);
-  const primeNoel = round2(baseNoel * (Number(config.primeNoelPct) || 0) / 100);
+  const fixeVac = montantFixePrime(config.primeVacancesMontants, estimation.annee);
+  const fixeNoel = montantFixePrime(config.primeNoelMontants, estimation.annee);
+  const primeVacances = fixeVac != null ? fixeVac : round2(baseVac * (Number(config.primeVacancesPct) || 0) / 100);
+  const primeNoel = fixeNoel != null ? fixeNoel : round2(baseNoel * (Number(config.primeNoelPct) || 0) / 100);
+  const pctVacances = baseVac > 0 ? primeVacances / baseVac * 100 : Number(config.primeVacancesPct) || 0;
+  const pctNoel = baseNoel > 0 ? primeNoel / baseNoel * 100 : Number(config.primeNoelPct) || 0;
   const tauxPAS = estimation.tauxPASDynamique != null ? Number(estimation.tauxPASDynamique) : Number(config.tauxPAS || 0);
   const moisNormalRef = estimation.moisDetail.filter(function(m) {
     return m.mois !== moisVac && m.mois !== moisNoel;
@@ -911,6 +985,12 @@ function appliquerPrimes(estimation, config) {
     moisDetail,
     primeVacances,
     primeNoel,
+    baseVacances: baseVac,
+    baseNoel,
+    pctVacances,
+    pctNoel,
+    primeVacancesFixe: fixeVac != null,
+    primeNoelFixe: fixeNoel != null,
     primeVacancesNetPaye: round2(primeVacances * ratioNetSurBrutImplicite),
     primeVacancesNetFiscal: round2(primeVacances * ratioNetFiscalSurBrutImplicite),
     primeNoelNetPaye: round2(primeNoel * ratioNetSurBrutImplicite),
@@ -1216,8 +1296,54 @@ function appliquerPlansIntegres(etat) {
   });
   return cur;
 }
+// Augmentations générales (sur le brut hors prime d'expérience) : 12/2024 → 01/2025 = +2,4051 %, 12/2025 → 01/2026 = +1,0045 %.
+// Complète uniquement les valeurs absentes d'un état déjà sauvegardé, sans jamais écraser une saisie existante.
+const AUGMENTATIONS_GENERALES_REF = {
+  "2024-12": { salaire: 2208.64 },
+  "2025-01": { salaire: 2261.76, augmentationPct: 2.4051 },
+  "2026-01": { augmentationPct: 1.0045 }
+};
 function fusionnerEtat(base, source) {
-  return appliquerPlansIntegres({ ...base, ...source, config: { ...base.config, ...source.config || {} }, personnes: mergerPersonnes(base.personnes, source.personnes) });
+  const cfg = { ...base.config, ...source.config || {} };
+  if (!(source.config && source.config.primesMigration2026)) {
+    if (cfg.primeVacancesPct === 50) cfg.primeVacancesPct = base.config.primeVacancesPct;
+    if (cfg.primeNoelPct === 100) cfg.primeNoelPct = base.config.primeNoelPct;
+    cfg.primesMigration2026 = true;
+  }
+  delete cfg.urlDigiposte;
+  delete cfg.urlUpCoop;
+  delete cfg.jourReleve;
+  let personnes = mergerPersonnes(base.personnes, source.personnes);
+  if (!(source.config && source.config.augmentationsGeneralesMigration)) {
+    personnes = personnes.map(function(p) {
+      if (p.id !== "nicolas") return p;
+      const entrees = { ...p.entreesMensuelles || {} };
+      Object.keys(AUGMENTATIONS_GENERALES_REF).forEach(function(k) {
+        const e = { ...entrees[k] || {} };
+        Object.keys(AUGMENTATIONS_GENERALES_REF[k]).forEach(function(champ) {
+          if (e[champ] === void 0 || e[champ] === null || e[champ] === "") e[champ] = AUGMENTATIONS_GENERALES_REF[k][champ];
+        });
+        entrees[k] = e;
+      });
+      return { ...p, entreesMensuelles: entrees };
+    });
+    cfg.augmentationsGeneralesMigration = true;
+  }
+  personnes = personnes.map(function(p) {
+    const entrees = p.entreesMensuelles;
+    if (!entrees) return p;
+    let propres = null;
+    Object.keys(entrees).forEach(function(k) {
+      if (entrees[k] && entrees[k].releveLe !== void 0) {
+        propres = propres || { ...entrees };
+        const e = { ...propres[k] };
+        delete e.releveLe;
+        propres[k] = e;
+      }
+    });
+    return propres ? { ...p, entreesMensuelles: propres } : p;
+  });
+  return appliquerPlansIntegres({ ...base, ...source, config: cfg, personnes });
 }
 const STORAGE_KEY = "suivi_salaire_data";
 function loadState() {
@@ -1847,7 +1973,9 @@ function App() {
   const soldeCP = round2(cpAcquisFixe - cpPris);
   const cpEnCours = round2(Number(state.config.cpBaseAnnuel));
   const conges = { soldeRTT, soldeCP, rttAcquis, rttPris, cpAcquisFixe, cpPris, cpEnCours, debutCycleCP };
-  function primeMontant(pct, mois, annee) {
+  function primeMontant(pct, mois, annee, fixes) {
+    const fixe = montantFixePrime(fixes, annee);
+    if (fixe != null) return fixe;
     if (!nicolas) return null;
     const estimation = estimerAnnee(nicolas, annee, state.joursPris || [], state.config);
     const moisData = estimation.moisDetail[mois - 1];
@@ -1859,8 +1987,8 @@ function App() {
   const prochaines = useMemo(function() {
     const items = [];
     [anneeActuelle, anneeActuelle + 1].forEach(function(an) {
-      items.push({ date: new Date(an, state.config.moisPrimeVacances - 1, 1), label: "Prime de vacances (brut)", montant: primeMontant(state.config.primeVacancesPct, state.config.moisPrimeVacances, an) });
-      items.push({ date: new Date(an, state.config.moisPrimeNoel - 1, 1), label: "Prime de Noël (brut)", montant: primeMontant(state.config.primeNoelPct, state.config.moisPrimeNoel, an) });
+      items.push({ date: new Date(an, state.config.moisPrimeVacances - 1, 1), label: "Prime de vacances (brut)", montant: primeMontant(state.config.primeVacancesPct, state.config.moisPrimeVacances, an, state.config.primeVacancesMontants) });
+      items.push({ date: new Date(an, state.config.moisPrimeNoel - 1, 1), label: "Prime de Noël (brut)", montant: primeMontant(state.config.primeNoelPct, state.config.moisPrimeNoel, an, state.config.primeNoelMontants) });
     });
     const debutMois = new Date(today.getFullYear(), today.getMonth(), 1);
     return items.filter((i) => i.date >= debutMois).sort((a, b) => a.date - b.date).slice(0, 3);
@@ -1973,6 +2101,7 @@ function Dashboard({ dernierSalaire, soldeRTT, soldeCP, prochaines, today, confi
     return /* @__PURE__ */ React.createElement(Row, { key: i, index: i }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("p", { className: "text-stone-800" }, p.label), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400" }, formatDateFR(toLocalISODate(p.date)))), /* @__PURE__ */ React.createElement("p", { className: "font-mono font-medium", style: { color: COLORS.gain } }, p.montant != null ? formatEUR(p.montant) : "à renseigner"));
   }))));
 }
+
 function SalairesTab({ personnes, updatePersonnes, config, updateConfig, joursPris, archivesSalaires, ajouterArchiveSalaires, supprimerArchiveSalaires }) {
   const [personneId, setPersonneId] = useState(personnes[0].id);
   const [annee, setAnnee] = useState((/* @__PURE__ */ new Date()).getFullYear());
@@ -2040,7 +2169,7 @@ function SalairesTab({ personnes, updatePersonnes, config, updateConfig, joursPr
       p.nom || "(sans nom)",
       p.id === "nicolas" ? " 👤" : ""
     );
-  })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee - 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "◀"), /* @__PURE__ */ React.createElement("p", { className: "font-display text-lg" }, annee), /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee + 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "▶")), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "text-xs text-stone-400 mb-2 space-y-1" }, /* @__PURE__ */ React.createElement("p", null, "Champs vides = valeur estimée automatiquement (filigrane). Saisis le bulletin réel pour la remplacer."), /* @__PURE__ */ React.createElement("p", null, "🎁 Intéressement (juillet, Nicolas uniquement) et 📈 Augmentation générale (janvier) se saisissent en fin de tableau, après décembre."), /* @__PURE__ */ React.createElement("p", null, "⚠️ Si le salaire a changé depuis 07/2026, saisis directement la nouvelle valeur dans la colonne ", /* @__PURE__ */ React.createElement("b", null, "Salaire"), " du mois concerné.")), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-4 gap-1 text-xs text-stone-500 mb-1 px-1" }, /* @__PURE__ */ React.createElement("span", null, "Mois"), /* @__PURE__ */ React.createElement("span", null, "💶 Net payé"), /* @__PURE__ */ React.createElement("span", null, "🧾 N.fiscal"), /* @__PURE__ */ React.createElement("span", null, "📉 PAS")), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, MOIS_FR.map(function(m, i) {
+  })), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee - 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "◀"), /* @__PURE__ */ React.createElement("p", { className: "font-display text-lg" }, annee), /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee + 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "▶")), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "text-xs text-stone-400 mb-2 space-y-1" }, /* @__PURE__ */ React.createElement("p", null, "Champs vides = valeur estimée automatiquement (filigrane). Saisis le bulletin réel pour la remplacer."), /* @__PURE__ */ React.createElement("p", null, "🎁 Intéressement (juillet, Nicolas uniquement) et 📈 Augmentation générale (janvier) se saisissent en fin de tableau, après décembre."), /* @__PURE__ */ React.createElement("p", null, "⚠️ En cas d'augmentation de salaire, saisis le % dans « Augmentation générale » en fin de tableau (ligne de janvier).")), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-4 gap-1 text-xs text-stone-500 mb-1 px-1" }, /* @__PURE__ */ React.createElement("span", null, "Mois"), /* @__PURE__ */ React.createElement("span", null, "💶 Net payé"), /* @__PURE__ */ React.createElement("span", null, "🧾 N.fiscal"), /* @__PURE__ */ React.createElement("span", null, "📉 PAS")), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, MOIS_FR.map(function(m, i) {
     const mois = i + 1;
     const key = annee + "-" + String(mois).padStart(2, "0");
     const e = personne.entreesMensuelles[key] || {};
@@ -2077,19 +2206,25 @@ function SalairesTab({ personnes, updatePersonnes, config, updateConfig, joursPr
         className: "font-mono w-full border border-stone-300 rounded px-1 py-1 text-xs"
       }
     )), mois === 1 && personneId === "nicolas" && Number(e.augmentationPct) > 0 && /* @__PURE__ */ React.createElement("p", { className: "text-xs mt-1 mx-1", style: { color: COLORS.accent } }, "📈 Augmentation générale : +", e.augmentationPct, "%"));
-  })), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "mt-2 pt-2 border-t border-stone-200 px-1 space-y-2" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs flex-1" }, "📈 Augmentation générale (janvier)"), /* @__PURE__ */ React.createElement(
+  })), personneId === "nicolas" && /* @__PURE__ */ React.createElement("div", { className: "mt-2 pt-2 border-t border-stone-200 px-1 space-y-2" }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs flex-1" }, "📈 Augmentation générale (janvier) — sur le brut hors prime d'exp."), /* @__PURE__ */ React.createElement(
     "input",
     {
       type: "number",
-      step: "0.1",
+      step: "0.01",
       value: (personne.entreesMensuelles[annee + "-01"] || {}).augmentationPct === void 0 ? "" : (personne.entreesMensuelles[annee + "-01"] || {}).augmentationPct,
-      placeholder: "—",
+      placeholder: estimationNicolas && estimationNicolas.moisDetail[0] && estimationNicolas.moisDetail[0].augmentationPrevisionnelle ? "prév. " + estimationNicolas.moisDetail[0].augmentationPct : "—",
       title: "Augmentation générale en %, appliquée au salaire de base à partir de janvier et propagée aux mois suivants estimés.",
       onChange: (ev) => updateMois(1, "augmentationPct", ev.target.value === "" ? "" : Number(ev.target.value)),
       className: "font-mono w-full border border-stone-300 rounded px-1 py-1 text-xs text-right",
-      style: { maxWidth: "4rem" }
+      style: { maxWidth: "5rem" }
     }
-  ), /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-500" }, "%")), /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs flex-1" }, "🎁 Intéressement — Net payé (juillet)"), /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-500" }, "%")), (function() {
+    const dec = (personne.entreesMensuelles[(annee - 1) + "-12"] || {}).salaire;
+    const jan = (personne.entreesMensuelles[annee + "-01"] || {}).salaire;
+    if (!dec || !jan) return null;
+    const pct = (Number(jan) / Number(dec) - 1) * 100;
+    return /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-400 flex-1" }, "Écart réel déc. ", annee - 1, " → janv. ", annee, " : ", (pct >= 0 ? "+" : "") + pct.toFixed(2), " % (", formatEUR(Number(dec)), " → ", formatEUR(Number(jan)), ", brut hors prime d'expérience)"), /* @__PURE__ */ React.createElement("button", { onClick: () => updateMois(1, "augmentationPct", Math.round(pct * 1e4) / 1e4), className: "text-xs rounded-full px-2 py-1", style: { backgroundColor: COLORS.stripe } }, "Appliquer"));
+  })(), /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs flex-1" }, "🎁 Intéressement — Net payé (juillet)"), /* @__PURE__ */ React.createElement(
     "input",
     {
       type: "number",
@@ -2145,14 +2280,30 @@ function MetricBoxCentre({ label, value, dark = false }) {
 }
 function PrimesTab({ config, updateConfig, anneeActuelle, primeMontant, nicolas, joursPris, archivesPrimes, ajouterArchivePrimes, supprimerArchivePrimes }) {
   const estCetteAnnee = appliquerPrimes(estimerAnnee(nicolas, anneeActuelle, joursPris, config), config);
+  function majPrimeMontant(type, v) {
+    const cleMontants = "prime" + type + "Montants", clePct = "prime" + type + "Pct";
+    const base = type === "Vacances" ? estCetteAnnee.baseVacances : estCetteAnnee.baseNoel;
+    const montants = { ...config[cleMontants] || {} };
+    if (v === "" || v == null) delete montants[String(anneeActuelle)];
+    else montants[String(anneeActuelle)] = v;
+    const patch = { [cleMontants]: montants };
+    if (v !== "" && v != null && base > 0) patch[clePct] = Math.round(v / base * 100 * 1e6) / 1e6;
+    updateConfig(patch);
+  }
+  function majPrimePct(type, v) {
+    const cleMontants = "prime" + type + "Montants", clePct = "prime" + type + "Pct";
+    const montants = { ...config[cleMontants] || {} };
+    delete montants[String(anneeActuelle)];
+    updateConfig({ [clePct]: v === "" ? 0 : v, [cleMontants]: montants });
+  }
   const [anneeArchive, setAnneeArchive] = useState(anneeActuelle);
   const estArchive = anneeArchive === anneeActuelle ? estCetteAnnee : appliquerPrimes(estimerAnnee(nicolas, anneeArchive, joursPris, config), config);
-  const brutAnneeProchaine = { vacances: primeMontant(config.primeVacancesPct, config.moisPrimeVacances, anneeActuelle + 1), noel: primeMontant(config.primeNoelPct, config.moisPrimeNoel, anneeActuelle + 1) };
+  const brutAnneeProchaine = { vacances: primeMontant(config.primeVacancesPct, config.moisPrimeVacances, anneeActuelle + 1, config.primeVacancesMontants), noel: primeMontant(config.primeNoelPct, config.moisPrimeNoel, anneeActuelle + 1, config.primeNoelMontants) };
   const [archiveOuverte, setArchiveOuverte] = useState(null);
   const archiveExistante = archivesPrimes.filter(function(a) {
     return a.annee === anneeArchive;
   })[0];
-  return /* @__PURE__ */ React.createElement("div", { className: "space-y-4" }, /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-1" }, "🎁 Prime de vacances"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-3" }, "Versée en ", MOIS_FR[config.moisPrimeVacances - 1], ", calculée sur le salaire brut de Nicolas ce mois-là. Le brut est cotisé comme le salaire — le net payé/net fiscal effectifs sont inférieurs."), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2" }, /* @__PURE__ */ React.createElement(PrimeBox, { label: "Brut", montant: estCetteAnnee.primeVacances }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net payé", montant: estCetteAnnee.primeVacancesNetPaye }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net fiscal", montant: estCetteAnnee.primeVacancesNetFiscal })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-2 px-1" }, "Année prochaine (brut) : ", brutAnneeProchaine.vacances != null ? formatEUR(brutAnneeProchaine.vacances) : "à renseigner"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3 mt-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "% du salaire", value: config.primeVacancesPct, onChange: (v) => updateConfig({ primeVacancesPct: v }), suffix: "%" }), /* @__PURE__ */ React.createElement("label", { className: "block" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-500" }, "Mois de versement"), /* @__PURE__ */ React.createElement("select", { value: config.moisPrimeVacances, onChange: (e) => updateConfig({ moisPrimeVacances: Number(e.target.value) }), className: "w-full border border-stone-300 rounded-lg px-3 py-2 text-sm mt-1" }, MOIS_FR.map((m, i) => /* @__PURE__ */ React.createElement("option", { key: i, value: i + 1 }, m)))))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-1" }, "🎁 Prime de Noël"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-3" }, "Versée en ", MOIS_FR[config.moisPrimeNoel - 1], ", calculée sur le salaire brut de Nicolas ce mois-là. Le brut est cotisé comme le salaire — le net payé/net fiscal effectifs sont inférieurs."), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2" }, /* @__PURE__ */ React.createElement(PrimeBox, { label: "Brut", montant: estCetteAnnee.primeNoel }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net payé", montant: estCetteAnnee.primeNoelNetPaye }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net fiscal", montant: estCetteAnnee.primeNoelNetFiscal })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-2 px-1" }, "Année prochaine (brut) : ", brutAnneeProchaine.noel != null ? formatEUR(brutAnneeProchaine.noel) : "à renseigner"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3 mt-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "% du salaire", value: config.primeNoelPct, onChange: (v) => updateConfig({ primeNoelPct: v }), suffix: "%" }), /* @__PURE__ */ React.createElement("label", { className: "block" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-500" }, "Mois de versement"), /* @__PURE__ */ React.createElement("select", { value: config.moisPrimeNoel, onChange: (e) => updateConfig({ moisPrimeNoel: Number(e.target.value) }), className: "w-full border border-stone-300 rounded-lg px-3 py-2 text-sm mt-1" }, MOIS_FR.map((m, i) => /* @__PURE__ */ React.createElement("option", { key: i, value: i + 1 }, m)))))), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 px-1" }, `Calculée à partir du salaire réellement saisi pour Nicolas ce mois-là dans l'onglet Salaires. "≈ Net payé/Net fiscal" utilisent le même ratio implicite que l'onglet Estimations (dérivé d'un mois normal réel).`), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium" }, "🗄️ Archives"), /* @__PURE__ */ React.createElement(BoutonArchiveAnnee, { annee: anneeArchive, setAnnee: setAnneeArchive, existe: !!archiveExistante, onArchive: () => ajouterArchivePrimes(anneeArchive, estArchive) })), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, archivesPrimes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "text-sm text-stone-400" }, "Aucune année archivée."), archivesPrimes.map(function(a, i) {
+  return /* @__PURE__ */ React.createElement("div", { className: "space-y-4" }, /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-1" }, "🎁 Prime de vacances"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-3" }, "Versée en ", MOIS_FR[config.moisPrimeVacances - 1], ", calculée sur le salaire brut de Nicolas ce mois-là. Le brut est cotisé comme le salaire — le net payé/net fiscal effectifs sont inférieurs."), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2" }, /* @__PURE__ */ React.createElement(PrimeBox, { label: "Brut", montant: estCetteAnnee.primeVacances }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net payé", montant: estCetteAnnee.primeVacancesNetPaye }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net fiscal", montant: estCetteAnnee.primeVacancesNetFiscal })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-2 px-1" }, "Année prochaine (brut) : ", brutAnneeProchaine.vacances != null ? formatEUR(brutAnneeProchaine.vacances) : "à renseigner"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2 mt-3" }, /* @__PURE__ */ React.createElement(NumberFieldCentre, { label: "Montant brut " + anneeActuelle, value: estCetteAnnee.primeVacances, onChange: (v) => majPrimeMontant("Vacances", v), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberFieldCentre, { label: "% du salaire de base", value: Math.round(estCetteAnnee.pctVacances * 10000) / 10000, onChange: (v) => majPrimePct("Vacances", v), suffix: "%" }), /* @__PURE__ */ React.createElement("label", { className: "block" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-500" }, "Mois de versement"), /* @__PURE__ */ React.createElement("select", { value: config.moisPrimeVacances, onChange: (e) => updateConfig({ moisPrimeVacances: Number(e.target.value) }), className: "w-full border border-stone-300 rounded-lg px-3 py-2 text-sm mt-1" }, MOIS_FR.map((m, i) => /* @__PURE__ */ React.createElement("option", { key: i, value: i + 1 }, m)))))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-1" }, "🎁 Prime de Noël"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-3" }, "Versée en ", MOIS_FR[config.moisPrimeNoel - 1], ", calculée sur le salaire brut de Nicolas ce mois-là. Le brut est cotisé comme le salaire — le net payé/net fiscal effectifs sont inférieurs."), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2" }, /* @__PURE__ */ React.createElement(PrimeBox, { label: "Brut", montant: estCetteAnnee.primeNoel }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net payé", montant: estCetteAnnee.primeNoelNetPaye }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net fiscal", montant: estCetteAnnee.primeNoelNetFiscal })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-2 px-1" }, "Année prochaine (brut) : ", brutAnneeProchaine.noel != null ? formatEUR(brutAnneeProchaine.noel) : "à renseigner"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2 mt-3" }, /* @__PURE__ */ React.createElement(NumberFieldCentre, { label: "Montant brut " + anneeActuelle, value: estCetteAnnee.primeNoel, onChange: (v) => majPrimeMontant("Noel", v), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberFieldCentre, { label: "% du salaire de base", value: Math.round(estCetteAnnee.pctNoel * 10000) / 10000, onChange: (v) => majPrimePct("Noel", v), suffix: "%" }), /* @__PURE__ */ React.createElement("label", { className: "block" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-500" }, "Mois de versement"), /* @__PURE__ */ React.createElement("select", { value: config.moisPrimeNoel, onChange: (e) => updateConfig({ moisPrimeNoel: Number(e.target.value) }), className: "w-full border border-stone-300 rounded-lg px-3 py-2 text-sm mt-1" }, MOIS_FR.map((m, i) => /* @__PURE__ */ React.createElement("option", { key: i, value: i + 1 }, m)))))), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 px-1" }, `Le montant brut saisi est enregistré pour l'année en cours et le % est recalculé sur le salaire de base du mois (hors prime d'expérience) ; modifier le % recalcule le montant. Le % sert ensuite aux années suivantes. Sinon, calcul à partir du salaire réellement saisi pour Nicolas ce mois-là dans l'onglet Salaires. "≈ Net payé/Net fiscal" utilisent le même ratio implicite que l'onglet Estimations (dérivé d'un mois normal réel).`), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium" }, "🗄️ Archives"), /* @__PURE__ */ React.createElement(BoutonArchiveAnnee, { annee: anneeArchive, setAnnee: setAnneeArchive, existe: !!archiveExistante, onArchive: () => ajouterArchivePrimes(anneeArchive, estArchive) })), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, archivesPrimes.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "text-sm text-stone-400" }, "Aucune année archivée."), archivesPrimes.map(function(a, i) {
     const ouvert = archiveOuverte === a.id;
     return /* @__PURE__ */ React.createElement("div", { key: a.id, className: "rounded-lg overflow-hidden", style: { backgroundColor: i % 2 === 1 ? COLORS.stripe : "transparent" } }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between px-2 py-1.5 cursor-pointer", onClick: () => setArchiveOuverte(ouvert ? null : a.id) }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("p", { className: "font-mono" }, a.annee, " — Vacances ", a.primeVacances != null ? formatEUR(a.primeVacances) : "—", " · Noël ", a.primeNoel != null ? formatEUR(a.primeNoel) : "—"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400" }, "Archivée le ", formatDateFR(a.dateArchivage))), /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2", onClick: (ev) => ev.stopPropagation() }, /* @__PURE__ */ React.createElement("button", { onClick: () => supprimerArchivePrimes(a.id) }, /* @__PURE__ */ React.createElement(TrashIcon, { color: COLORS.loss })), /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-400" }, ouvert ? "▲" : "▼"))), ouvert && /* @__PURE__ */ React.createElement("div", { className: "px-2 pb-2 grid grid-cols-3 gap-2" }, /* @__PURE__ */ React.createElement(PrimeBox, { label: "Vacances (" + MOIS_FR[(a.moisPrimeVacances || 1) - 1].slice(0, 3) + ")", montant: a.primeVacances }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net payé", montant: a.primeVacancesNetPaye }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net fiscal", montant: a.primeVacancesNetFiscal }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "Noël (" + MOIS_FR[(a.moisPrimeNoel || 11) - 1].slice(0, 3) + ")", montant: a.primeNoel }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net payé", montant: a.primeNoelNetPaye }), /* @__PURE__ */ React.createElement(PrimeBox, { label: "≈ Net fiscal", montant: a.primeNoelNetFiscal })));
   })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-3" }, "Archiver conserve un instantané des primes calculées pour ", anneeArchive, ", même si tu modifies les paramètres plus tard.")));
@@ -2179,8 +2330,20 @@ function EstimationTab({ nicolas, joursPris, config, updateConfig, archives, ajo
   return /* @__PURE__ */ React.createElement("div", { className: "space-y-4" }, /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-1" }, /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee - 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "◀"), /* @__PURE__ */ React.createElement("p", { className: "font-display text-lg" }, "Estimation ", annee), /* @__PURE__ */ React.createElement("button", { onClick: () => setAnnee(annee + 1), className: "px-3 py-1 text-sm rounded-lg", style: { backgroundColor: COLORS.stripe } }, "▶")), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 text-center" }, estimation.nbMoisEstimes, " mois estimé(s) sur 12", archiveExistante ? " · archivée le " + formatDateFR(archiveExistante.dateArchivage) : "")), /* @__PURE__ */ React.createElement(Card, { dark: true }, /* @__PURE__ */ React.createElement("p", { className: "text-xs uppercase tracking-wide", style: { color: "#8FA69B" } }, "💰 Résumé exécutif — ", annee), /* @__PURE__ */ React.createElement("p", { className: "font-display font-mono text-3xl mt-1" }, formatEUR(estimation.totalGeneral)), /* @__PURE__ */ React.createElement("p", { className: "text-xs mt-1", style: { color: "#8FA69B" } }, "Salaire + prime d'expérience, sur 12 mois"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2 mt-3 pt-3", style: { borderTop: "1px solid #33443d" } }, /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "Salaire", value: formatEUR(estimation.totalSalaire) }), /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "⭐ Prime exp.", value: formatEUR(estimation.totalPrime) }), /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "🍽️ TR", value: formatEUR(estimation.totalTR) }), estimation.totalInteressement > 0 && /* @__PURE__ */ React.createElement("div", { className: "col-span-3 mt-1 pt-1", style: { borderTop: "1px solid #33443d" } }, /* @__PURE__ */ React.createElement("p", { className: "text-xs", style: { color: "#96793C" } }, "🎯 Intéressement inclus"), /* @__PURE__ */ React.createElement("p", { className: "font-mono text-sm", style: { color: "#96793C" } }, formatEUR(estimation.totalInteressement)))), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-2 mt-2 pt-2", style: { borderTop: "1px solid #33443d" } }, /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "Brut annuel estimé", value: formatEUR(estimation.totalBrut) }), /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "💶 Net payé estimé", value: formatEUR(estimation.totalNet) })), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2 mt-2 pt-2", style: { borderTop: "1px solid #33443d" } }, /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "🧾 Net fiscal estimé", value: formatEUR(estimation.totalNetFiscal) }), /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "📉 PAS (" + config.tauxPAS + "%)", value: formatEUR(estimation.totalPAS) }), /* @__PURE__ */ React.createElement(MetricBox, { dark: true, label: "🚌 Transport", value: formatEUR(estimation.totalTransport) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🎁 Primes de l'année"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2" }, /* @__PURE__ */ React.createElement(MetricBox, { label: "⭐ Expérience", value: formatEUR(estimation.totalPrime) }), /* @__PURE__ */ React.createElement(MetricBox, { label: "Vacances (brut)", value: estimation.primeVacances != null ? formatEUR(estimation.primeVacances) : "à renseigner" }), /* @__PURE__ */ React.createElement(MetricBox, { label: "Noël (brut)", value: estimation.primeNoel != null ? formatEUR(estimation.primeNoel) : "à renseigner" })), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-2" }, "Détail et méthode de calcul dans l'onglet Primes.")), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "Tableau récapitulatif"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-3 gap-2 text-xs text-stone-500 mb-1 px-1" }, /* @__PURE__ */ React.createElement("span", null, "Mois"), /* @__PURE__ */ React.createElement("span", { className: "text-right" }, "🧾 Net fiscal"), /* @__PURE__ */ React.createElement("span", { className: "text-right" }, "💶 Net payé")), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-2 px-1" }, "Prime d'expérience et TR détaillés ci-dessous."), /* @__PURE__ */ React.createElement("div", { className: "space-y-1" }, estimation.moisDetail.map(function(m, i) {
     return /* @__PURE__ */ React.createElement("div", { key: m.mois, className: "grid grid-cols-3 gap-2 items-center rounded-lg px-1 py-1.5", style: { backgroundColor: i % 2 === 1 ? COLORS.stripe : "transparent" } }, /* @__PURE__ */ React.createElement("span", { className: "text-xs font-mono capitalize" }, MOIS_FR[m.mois - 1].slice(0, 3), m.estimeSalaire ? "*" : ""), /* @__PURE__ */ React.createElement("span", { className: "font-mono text-xs text-right whitespace-nowrap overflow-hidden" }, formatEUR(m.netFiscalEstime)), /* @__PURE__ */ React.createElement("span", { className: "font-mono text-xs font-semibold text-right whitespace-nowrap overflow-hidden", style: { color: COLORS.accent } }, formatEUR(m.netEstime)));
   })), estimation.nbMoisEstimes > 0 && /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mt-2" }, "* mois estimé (donnée absente dans Salaires)")), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("button", { onClick: () => setDetailOuvert(!detailOuvert), className: "w-full flex items-center justify-between" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium" }, "Détail du calcul, mois par mois"), /* @__PURE__ */ React.createElement("span", { className: "text-xs", style: { color: COLORS.accent } }, detailOuvert ? "masquer" : "afficher")), detailOuvert && /* @__PURE__ */ React.createElement("div", { className: "mt-3 space-y-3" }, estimation.moisDetail.map(function(m) {
-    return /* @__PURE__ */ React.createElement("div", { key: m.mois, className: "text-xs border-t border-stone-100 pt-2" }, /* @__PURE__ */ React.createElement("p", { className: "font-medium capitalize mb-1" }, MOIS_FR[m.mois - 1], " ", annee, m.estimeSalaire ? " (estimé)" : " (réel)"), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Salaire base : ", formatEUR(m.salaireBase), m.augmentationPct ? " (dont +" + m.augmentationPct + "% augmentation générale " + annee + ")" : ""), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Prime d'expérience : base ", formatEUR(m.baseConventionnelle), " × taux ", m.tauxValorisationAnnee, "% (", annee, ") = ", formatEUR(m.primeExperience)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Jours ouvrés : ", m.joursOuvres, " − ", m.joursDeduits, " (RTT/CP/Formation/Pont offert du mois précédent) = ", m.joursTravailles, " jours travaillés"), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "🍽️ TR attribués : ", m.ticketsEstimes, " — part salariale ", formatEUR(config.ticketValeur), "×", config.ticketPartSalarialePct, "%=💶", formatEUR(m.valeurTR), " / part employeur ", formatEUR(m.valeurTREmployeur)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "🧾 Net fiscal estimé : ", m.netFiscalDepuisReel ? "bulletin réel" : "référence " + formatEUR(config.referenceNetFiscal), m.interessement ? " + 🎁 intéressement " + formatEUR(m.interessement) : "", " = ", formatEUR(m.netFiscalEstime), " — 📉 PAS : × ", config.tauxPAS, "% = ", formatEUR(m.pasEstime)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "💶 Net payé estimé : réf. ", formatEUR(config.referenceNetPaye), " ", m.ajustementTR >= 0 ? "−" : "+", " écart TR (", m.ecartTR >= 0 ? "+" : "", m.ecartTR, "j = ", formatEUR(Math.abs(m.ajustementTR)), ") = ", formatEUR(m.netEstime)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Déductions : mutuelle conjoint ", formatEUR(m.mutuelleConjoint), " — 🚌 Transport (50% de ", formatEUR(config.abonnementTransportMensuel), ") : +", formatEUR(m.primeTransport)), /* @__PURE__ */ React.createElement("p", { className: "font-medium mt-1" }, "Total du mois : ", formatEUR(m.totalMois)));
-  }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-2" }, "Hypothèses retenues"), /* @__PURE__ */ React.createElement("ul", { className: "text-xs text-stone-500 space-y-1.5 list-none" }, /* @__PURE__ */ React.createElement("li", null, "• Pour les mois sans salaire renseigné, moyenne robuste des mois réels connus utilisée (recalculée à chaque nouveau bulletin saisi ; un mois qui s'écarte de plus de 15% de la médiane, ex. une prime exceptionnelle, est exclu du calcul) : ", estimation.moyenneSalaireReel != null ? formatEUR(estimation.moyenneSalaireReel) : "aucune donnée disponible", "."), /* @__PURE__ */ React.createElement("li", null, "• Les mois estimés à partir de ", formatDateFR(config.valorisationConventionDate), " appliquent le taux de revalorisation de l'année en cours au salaire de référence utilisé."), /* @__PURE__ */ React.createElement("li", null, "• Les titres-restaurant supposent 1 titre par jour ouvré réellement travaillé, sur la base des RTT/CP/Formation/Pont offert posés le mois précédent (comme sur le bulletin réel)."), /* @__PURE__ */ React.createElement("li", null, "• Les jours ouvrés excluent samedis, dimanches et jours fériés (calendrier France métropolitaine, recalculé chaque année)."), /* @__PURE__ */ React.createElement("li", null, "• Une augmentation générale (%) peut être saisie sur la ligne de janvier, pour Nicolas uniquement : elle majore le salaire de base retenu pour les mois estimés à partir de janvier. Un intéressement (€), une seule fois par an, peut être saisi sur la ligne de juillet : il s'ajoute au net fiscal et au net payé du mois, qu'il soit estimé ou déjà renseigné avec des données réelles."), /* @__PURE__ */ React.createElement("li", null, "• Brut = salaire + prime d'expérience (exact, confirmé sur bulletins réels). Net payé = salaire de référence (janvier) ± écart de TR par rapport au mois de référence (seule variable d'ajustement). Net fiscal = valeur de référence, sauf mois avec bulletin réel. Mai et novembre suivent la même règle, primes vacances/Noël ajoutées en plus."))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-1" }, "Salaire de référence (janvier)"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-3" }, "Point de départ (janvier). Net payé, net fiscal et taux de PAS se recalculent ensuite automatiquement en moyenne de TOUS les bulletins réels connus dès qu'un nouveau bulletin est saisi (n'importe quel mois) — ces champs ne servent que tant qu'aucun bulletin réel n'existe encore. Le net payé varie en plus selon l'écart de TR par rapport au TR de référence. Mai et novembre suivent la même règle, leur prime (vacances/Noël) s'ajoute en plus."), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Salaire réf.", value: config.referenceSalaire, onChange: (v) => updateConfig({ referenceSalaire: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Net payé réf.", value: config.referenceNetPaye, onChange: (v) => updateConfig({ referenceNetPaye: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Net fiscal réf.", value: config.referenceNetFiscal, onChange: (v) => updateConfig({ referenceNetFiscal: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "TR réf.", value: config.referenceTR, onChange: (v) => updateConfig({ referenceTR: v }) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "Formules utilisées"), /* @__PURE__ */ React.createElement("div", { className: "text-xs text-stone-500 space-y-1.5 font-mono" }, /* @__PURE__ */ React.createElement("p", null, "Salaire mensuel = donnée réelle du bulletin, ou moyenne des mois réels connus (majorée de l'augmentation générale % saisie en janvier, Nicolas uniquement)"), /* @__PURE__ */ React.createElement("p", null, "Prime d'expérience = Base conventionnelle Classe 3 (", formatEUR(config.baseConventionnelleClasse3), ") × Taux de revalorisation de l'année"), /* @__PURE__ */ React.createElement("p", null, "Brut estimé = Salaire mensuel + Prime d'expérience (exact)"), /* @__PURE__ */ React.createElement("p", null, "Net estimé = Net payé de référence dynamique (", formatEUR(estimation.referenceNetPayeDynamique), ", moyenne de ", estimation.nbBulletinsReels, " bulletin(s) réel(s) connu(s)) − (TR du mois − TR de référence [", config.referenceTR, "]) × Valeur TR × Part salariale + Intéressement net payé (juillet, valeur indépendante du salaire)"), /* @__PURE__ */ React.createElement("p", null, "Net fiscal estimé = Net fiscal de référence dynamique (", formatEUR(estimation.referenceNetFiscalDynamique), "), ou net fiscal réel saisi si disponible, + Intéressement net fiscal (juillet, valeur indépendante du salaire) — PAS = Net fiscal × Taux PAS dynamique (", estimation.tauxPASDynamique, "%)"), /* @__PURE__ */ React.createElement("p", null, "Prime transport = Abonnement STAR/Keolis × Remboursement (", config.remboursementTransportPct, "%)"), /* @__PURE__ */ React.createElement("p", null, "Jours travaillés (= nb TR) = Jours ouvrés du mois (hors week-ends et jours fériés) − RTT/CP/Formation/Pont offert posés le mois précédent (sauf TR manuel saisi)"), /* @__PURE__ */ React.createElement("p", null, "Valeur TR = Nb TR × Valeur unitaire × Part salariale (", config.ticketPartSalarialePct, "%) — cumul annuel = somme des 12 mois"), /* @__PURE__ */ React.createElement("p", null, "Total mensuel = Salaire mensuel + Prime d'expérience"))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "📈 Revalorisation conventionnelle"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Base conventionnelle Classe 3 (2025)", value: config.baseConventionnelleClasse3, onChange: (v) => updateConfig({ baseConventionnelleClasse3: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Croissance base 2027+ (moyenne 2024-26)", value: config.croissanceBaseMoyenne, onChange: (v) => updateConfig({ croissanceBaseMoyenne: v }), suffix: "%/an" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Taux revalorisation 2025", value: config.valorisationTauxDepart, onChange: (v) => updateConfig({ valorisationTauxDepart: v }), suffix: "%" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Incrément annuel", value: config.valorisationIncrementAnnuel, onChange: (v) => updateConfig({ valorisationIncrementAnnuel: v }), suffix: "pts/an" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Plafond revalorisation", value: config.valorisationPlafond, onChange: (v) => updateConfig({ valorisationPlafond: v }), suffix: "%" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(TextDateField, { label: "Date d'effet de la valorisation", value: config.valorisationConventionDate, onChange: (v) => updateConfig({ valorisationConventionDate: v }) })))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🍽️ Titres-restaurant"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Valeur unitaire TR", value: config.ticketValeur, onChange: (v) => updateConfig({ ticketValeur: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Part salariale TR", value: config.ticketPartSalarialePct, onChange: (v) => updateConfig({ ticketPartSalarialePct: v }), suffix: "%" }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🚌 Transport (STAR/Keolis)"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Abonnement STAR/Keolis", value: config.abonnementTransportMensuel, onChange: (v) => updateConfig({ abonnementTransportMensuel: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Remboursement transport", value: config.remboursementTransportPct, onChange: (v) => updateConfig({ remboursementTransportPct: v }), suffix: "%" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Abonnement suivant (STAR)", value: config.abonnementTransportSuivant, onChange: (v) => updateConfig({ abonnementTransportSuivant: v }), suffix: "€" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(TextDateField, { label: "Date d'effet du nouveau tarif", value: config.abonnementTransportDateEffet, onChange: (v) => updateConfig({ abonnementTransportDateEffet: v }) })))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🏦 Fiscalité & divers"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Taux PAS", value: config.tauxPAS, onChange: (v) => updateConfig({ tauxPAS: v }), suffix: "%" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Mutuelle conjoint / mois", value: config.mutuelleConjointMensuel, onChange: (v) => updateConfig({ mutuelleConjointMensuel: v }), suffix: "€" }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium" }, "🗄️ Archives"), /* @__PURE__ */ React.createElement("button", { onClick: () => ajouterArchive(estimation), className: "text-xs flex items-center gap-1 rounded-full px-3 py-1.5", style: { backgroundColor: COLORS.stripe } }, archiveExistante ? "Réarchiver " + annee : "Archiver " + annee)), /* @__PURE__ */ React.createElement("div", { className: "space-y-1 mb-3" }, archives.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "text-sm text-stone-400" }, "Aucune année archivée."), archives.map(function(a, i) {
+    return /* @__PURE__ */ React.createElement("div", { key: m.mois, className: "text-xs border-t border-stone-100 pt-2" }, /* @__PURE__ */ React.createElement("p", { className: "font-medium capitalize mb-1" }, MOIS_FR[m.mois - 1], " ", annee, m.estimeSalaire ? " (estimé)" : " (réel)"), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Salaire base : ", formatEUR(m.salaireBase), m.augmentationPct ? " (dont +" + m.augmentationPct + "% augmentation générale " + (m.augmentationPrevisionnelle ? "prévisionnelle " : "") + annee + ")" : ""), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Prime d'expérience : base ", formatEUR(m.baseConventionnelle), " × taux ", m.tauxValorisationAnnee, "% (", annee, ") = ", formatEUR(m.primeExperience)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Jours ouvrés : ", m.joursOuvres, " − ", m.joursDeduits, " (RTT/CP/Formation/Pont offert du mois précédent) = ", m.joursTravailles, " jours travaillés"), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "🍽️ TR attribués : ", m.ticketsEstimes, " — part salariale ", formatEUR(config.ticketValeur), "×", config.ticketPartSalarialePct, "%=💶", formatEUR(m.valeurTR), " / part employeur ", formatEUR(m.valeurTREmployeur)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "🧾 Net fiscal estimé : ", m.netFiscalDepuisReel ? "bulletin réel" : "référence " + formatEUR(config.referenceNetFiscal), m.interessement ? " + 🎁 intéressement " + formatEUR(m.interessement) : "", " = ", formatEUR(m.netFiscalEstime), " — 📉 PAS : × ", config.tauxPAS, "% = ", formatEUR(m.pasEstime)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "💶 Net payé estimé : réf. ", formatEUR(config.referenceNetPaye), " ", m.ajustementTR >= 0 ? "−" : "+", " écart TR (", m.ecartTR >= 0 ? "+" : "", m.ecartTR, "j = ", formatEUR(Math.abs(m.ajustementTR)), ") = ", formatEUR(m.netEstime)), /* @__PURE__ */ React.createElement("p", { className: "text-stone-500 font-mono" }, "Déductions : mutuelle conjoint ", formatEUR(m.mutuelleConjoint), " — 🚌 Transport (50% de ", formatEUR(config.abonnementTransportMensuel), ") : +", formatEUR(m.primeTransport)), /* @__PURE__ */ React.createElement("p", { className: "font-medium mt-1" }, "Total du mois : ", formatEUR(m.totalMois)));
+  }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-2" }, "Hypothèses retenues"), /* @__PURE__ */ React.createElement("ul", { className: "text-xs text-stone-500 space-y-1.5 list-none" }, /* @__PURE__ */ React.createElement("li", null, "• Pour les mois sans salaire renseigné, moyenne robuste des mois réels connus utilisée (recalculée à chaque nouveau bulletin saisi ; un mois qui s'écarte de plus de 15% de la médiane, ex. une prime exceptionnelle, est exclu du calcul) : ", estimation.moyenneSalaireReel != null ? formatEUR(estimation.moyenneSalaireReel) : "aucune donnée disponible", "."), /* @__PURE__ */ React.createElement("li", null, "• Les mois estimés à partir de ", formatDateFR(config.valorisationConventionDate), " appliquent le taux de revalorisation de l'année en cours au salaire de référence utilisé."), /* @__PURE__ */ React.createElement("li", null, "• Les titres-restaurant supposent 1 titre par jour ouvré réellement travaillé, sur la base des RTT/CP/Formation/Pont offert posés le mois précédent (comme sur le bulletin réel)."), /* @__PURE__ */ React.createElement("li", null, "• Les jours ouvrés excluent samedis, dimanches et jours fériés (calendrier France métropolitaine, recalculé chaque année)."), /* @__PURE__ */ React.createElement("li", null, "• Une augmentation générale (%) peut être saisie sur la ligne de janvier, pour Nicolas uniquement : elle s'applique au salaire brut de base (hors prime d'expérience) et majore le salaire retenu pour les mois estimés à partir de janvier ; le net payé et le net fiscal estimés sont ajustés proportionnellement au brut. Dès qu'un bulletin réel du nouveau palier est saisi, les mois estimés suivants reprennent ce palier (l'ancien salaire n'est plus mélangé à la moyenne). Un intéressement (€), une seule fois par an, peut être saisi sur la ligne de juillet : il s'ajoute au net fiscal et au net payé du mois, qu'il soit estimé ou déjà renseigné avec des données réelles."), /* @__PURE__ */ React.createElement("li", null, "• Augmentation générale prévisionnelle : ", config.augmentationPrevisionnelleActive !== false ? "+" + config.augmentationPrevisionnellePct + " %/an appliquée à chaque janvier futur sans % saisi ni bulletin réel (cumulée d'une année à l'autre, modifiable dans la carte Revalorisation conventionnelle)." : "désactivée (carte Revalorisation conventionnelle)."), /* @__PURE__ */ React.createElement("li", null, "• Brut = salaire + prime d'expérience (exact, confirmé sur bulletins réels). Net payé = salaire de référence (janvier) ± écart de TR par rapport au mois de référence (seule variable d'ajustement). Net fiscal = valeur de référence, sauf mois avec bulletin réel. Mai et novembre suivent la même règle, primes vacances/Noël ajoutées en plus."))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-1" }, "Salaire de référence (janvier)"), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400 mb-3" }, "Point de départ (janvier). Net payé, net fiscal et taux de PAS se recalculent ensuite automatiquement en moyenne de TOUS les bulletins réels connus dès qu'un nouveau bulletin est saisi (n'importe quel mois) — ces champs ne servent que tant qu'aucun bulletin réel n'existe encore. Le net payé varie en plus selon l'écart de TR par rapport au TR de référence. Mai et novembre suivent la même règle, leur prime (vacances/Noël) s'ajoute en plus."), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Salaire réf.", value: config.referenceSalaire, onChange: (v) => updateConfig({ referenceSalaire: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Net payé réf.", value: config.referenceNetPaye, onChange: (v) => updateConfig({ referenceNetPaye: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Net fiscal réf.", value: config.referenceNetFiscal, onChange: (v) => updateConfig({ referenceNetFiscal: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "TR réf.", value: config.referenceTR, onChange: (v) => updateConfig({ referenceTR: v }) }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "Formules utilisées"), /* @__PURE__ */ React.createElement("div", { className: "text-xs text-stone-500 space-y-1.5 font-mono" }, /* @__PURE__ */ React.createElement("p", null, "Salaire mensuel = donnée réelle du bulletin, ou moyenne des mois réels connus (majorée de l'augmentation générale % saisie en janvier, ou prévisionnelle pour les janviers futurs, Nicolas uniquement)"), /* @__PURE__ */ React.createElement("p", null, "Prime d'expérience = Base conventionnelle Classe 3 (", formatEUR(config.baseConventionnelleClasse3), ") × Taux de revalorisation de l'année"), /* @__PURE__ */ React.createElement("p", null, "Brut estimé = Salaire mensuel + Prime d'expérience (exact)"), /* @__PURE__ */ React.createElement("p", null, "Net estimé = Net payé de référence dynamique (", formatEUR(estimation.referenceNetPayeDynamique), ", moyenne de ", estimation.nbBulletinsReels, " bulletin(s) réel(s) connu(s)) − (TR du mois − TR de référence [", config.referenceTR, "]) × Valeur TR × Part salariale + Intéressement net payé (juillet, valeur indépendante du salaire)"), /* @__PURE__ */ React.createElement("p", null, "Net fiscal estimé = Net fiscal de référence dynamique (", formatEUR(estimation.referenceNetFiscalDynamique), "), ou net fiscal réel saisi si disponible, + Intéressement net fiscal (juillet, valeur indépendante du salaire) — PAS = Net fiscal × Taux PAS dynamique (", estimation.tauxPASDynamique, "%)"), /* @__PURE__ */ React.createElement("p", null, "Prime transport = Abonnement STAR/Keolis × Remboursement (", config.remboursementTransportPct, "%)"), /* @__PURE__ */ React.createElement("p", null, "Jours travaillés (= nb TR) = Jours ouvrés du mois (hors week-ends et jours fériés) − RTT/CP/Formation/Pont offert posés le mois précédent (sauf TR manuel saisi)"), /* @__PURE__ */ React.createElement("p", null, "Valeur TR = Nb TR × Valeur unitaire × Part salariale (", config.ticketPartSalarialePct, "%) — cumul annuel = somme des 12 mois"), /* @__PURE__ */ React.createElement("p", null, "Total mensuel = Salaire mensuel + Prime d'expérience"))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "📈 Revalorisation conventionnelle"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Base conventionnelle Classe 3 (2025)", value: config.baseConventionnelleClasse3, onChange: (v) => updateConfig({ baseConventionnelleClasse3: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Croissance base 2027+ (moyenne 2024-26)", value: config.croissanceBaseMoyenne, onChange: (v) => updateConfig({ croissanceBaseMoyenne: v }), suffix: "%/an" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Taux revalorisation 2025", value: config.valorisationTauxDepart, onChange: (v) => updateConfig({ valorisationTauxDepart: v }), suffix: "%" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Incrément annuel", value: config.valorisationIncrementAnnuel, onChange: (v) => updateConfig({ valorisationIncrementAnnuel: v }), suffix: "pts/an" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Plafond revalorisation", value: config.valorisationPlafond, onChange: (v) => updateConfig({ valorisationPlafond: v }), suffix: "%" }), /* @__PURE__ */ React.createElement("div", { className: "col-span-2 border-t border-stone-200 pt-3 space-y-2" }, /* @__PURE__ */ React.createElement("label", { className: "flex items-center gap-2 text-xs" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: config.augmentationPrevisionnelleActive !== false, onChange: (ev) => updateConfig({ augmentationPrevisionnelleActive: ev.target.checked }) }), "📈 Augmentation générale prévisionnelle pour les janviers futurs"), /* @__PURE__ */ React.createElement(NumberField, { label: "Augmentation générale prévisionnelle", value: config.augmentationPrevisionnellePct, onChange: (v) => updateConfig({ augmentationPrevisionnellePct: v }), suffix: "%/an" }), (function() {
+    const e = nicolas && nicolas.entreesMensuelles || {};
+    const pcts = Object.keys(e).filter(function(k) {
+      return k.slice(5) === "01" && e[k] && e[k].augmentationPct !== void 0 && e[k].augmentationPct !== "" && e[k].augmentationPct !== null;
+    }).sort().slice(-2).map(function(k) {
+      return Number(e[k].augmentationPct);
+    });
+    if (!pcts.length) return null;
+    const moy = Math.round(pcts.reduce(function(a, b) {
+      return a + b;
+    }, 0) / pcts.length * 1e4) / 1e4;
+    return /* @__PURE__ */ React.createElement("button", { onClick: () => updateConfig({ augmentationPrevisionnellePct: moy }), className: "text-xs rounded-full px-3 py-1.5", style: { backgroundColor: COLORS.stripe } }, "Utiliser la moyenne des " + pcts.length + " dernière(s) : " + moy + " %");
+  })(), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400" }, "S'applique à chaque janvier futur sans % saisi ni bulletin réel (cumulé d'une année à l'autre). Une saisie manuelle en janvier (onglet Salaires) la remplace toujours ; saisir 0 neutralise l'augmentation pour cette année.")), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(TextDateField, { label: "Date d'effet de la valorisation", value: config.valorisationConventionDate, onChange: (v) => updateConfig({ valorisationConventionDate: v }) })))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🍽️ Titres-restaurant"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Valeur unitaire TR", value: config.ticketValeur, onChange: (v) => updateConfig({ ticketValeur: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Part salariale TR", value: config.ticketPartSalarialePct, onChange: (v) => updateConfig({ ticketPartSalarialePct: v }), suffix: "%" }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🚌 Transport (STAR/Keolis)"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Abonnement STAR/Keolis", value: config.abonnementTransportMensuel, onChange: (v) => updateConfig({ abonnementTransportMensuel: v }), suffix: "€" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Remboursement transport", value: config.remboursementTransportPct, onChange: (v) => updateConfig({ remboursementTransportPct: v }), suffix: "%" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Abonnement suivant (STAR)", value: config.abonnementTransportSuivant, onChange: (v) => updateConfig({ abonnementTransportSuivant: v }), suffix: "€" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(TextDateField, { label: "Date d'effet du nouveau tarif", value: config.abonnementTransportDateEffet, onChange: (v) => updateConfig({ abonnementTransportDateEffet: v }) })))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium mb-3" }, "🏦 Fiscalité & divers"), /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-2 gap-3" }, /* @__PURE__ */ React.createElement(NumberField, { label: "Taux PAS", value: config.tauxPAS, onChange: (v) => updateConfig({ tauxPAS: v }), suffix: "%" }), /* @__PURE__ */ React.createElement(NumberField, { label: "Mutuelle conjoint / mois", value: config.mutuelleConjointMensuel, onChange: (v) => updateConfig({ mutuelleConjointMensuel: v }), suffix: "€" }))), /* @__PURE__ */ React.createElement(Card, null, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between mb-3" }, /* @__PURE__ */ React.createElement("p", { className: "text-sm font-medium" }, "🗄️ Archives"), /* @__PURE__ */ React.createElement("button", { onClick: () => ajouterArchive(estimation), className: "text-xs flex items-center gap-1 rounded-full px-3 py-1.5", style: { backgroundColor: COLORS.stripe } }, archiveExistante ? "Réarchiver " + annee : "Archiver " + annee)), /* @__PURE__ */ React.createElement("div", { className: "space-y-1 mb-3" }, archives.length === 0 && /* @__PURE__ */ React.createElement("p", { className: "text-sm text-stone-400" }, "Aucune année archivée."), archives.map(function(a, i) {
     const ouvert = archiveOuverte === a.annee;
     return /* @__PURE__ */ React.createElement("div", { key: a.annee, className: "rounded-lg overflow-hidden", style: { backgroundColor: i % 2 === 1 ? COLORS.stripe : "transparent" } }, /* @__PURE__ */ React.createElement("div", { className: "flex items-center justify-between px-2 py-1.5 cursor-pointer", onClick: () => setArchiveOuverte(ouvert ? null : a.annee) }, /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("p", { className: "font-mono" }, a.annee, " — Total ", formatEUR(a.estimation.totalGeneral)), /* @__PURE__ */ React.createElement("p", { className: "text-xs text-stone-400" }, "Archivée le ", formatDateFR(a.dateArchivage), " · prime d'expérience à ", a.estimation.parametres.tauxPrimeExperience, "% (base ", formatEUR(baseArchivee(a.estimation)), ")")), /* @__PURE__ */ React.createElement("div", { className: "flex items-center gap-2", onClick: (ev) => ev.stopPropagation() }, /* @__PURE__ */ React.createElement("button", { onClick: () => archiverAnnee(a.estimation) }, /* @__PURE__ */ React.createElement(DownloadIcon, { size: 15, color: COLORS.accent })), /* @__PURE__ */ React.createElement("button", { onClick: () => supprimerArchive(a.annee) }, /* @__PURE__ */ React.createElement(TrashIcon, { color: COLORS.loss })), /* @__PURE__ */ React.createElement("span", { className: "text-xs text-stone-400" }, ouvert ? "▲" : "▼"))), ouvert && /* @__PURE__ */ React.createElement("div", { className: "px-2 pb-2" }, /* @__PURE__ */ React.createElement("div", { className: "grid grid-cols-4 gap-1 text-xs text-stone-500 mb-1 px-1" }, /* @__PURE__ */ React.createElement("span", null, "Mois"), /* @__PURE__ */ React.createElement("span", null, "Salaire"), /* @__PURE__ */ React.createElement("span", null, "Prime exp."), /* @__PURE__ */ React.createElement("span", null, "Net payé")), a.estimation.moisDetail.map(function(m) {
       return /* @__PURE__ */ React.createElement("div", { key: m.mois, className: "grid grid-cols-4 gap-1 items-center px-1 py-0.5" }, /* @__PURE__ */ React.createElement("span", { className: "text-xs font-mono capitalize" }, MOIS_FR[m.mois - 1].slice(0, 3), m.estimeSalaire ? "*" : ""), /* @__PURE__ */ React.createElement("span", { className: "font-mono text-xs" }, formatEUR(m.salaireBase)), /* @__PURE__ */ React.createElement("span", { className: "font-mono text-xs" }, formatEUR(m.primeExperience)), /* @__PURE__ */ React.createElement("span", { className: "font-mono text-xs font-semibold", style: { color: COLORS.accent } }, formatEUR(m.netEstime)));
